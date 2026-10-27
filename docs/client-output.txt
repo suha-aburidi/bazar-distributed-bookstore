@@ -1,0 +1,43 @@
+
+Bazar.com - Client Execution Output
+===================================
+
+===== Bazar.com Bookstore =====
+1. Search books by topic
+2. View book information
+3. Exit
+Choose an option: 1
+Enter topic: distributed systems
+
+Search results for: distributed systems
+-------------------------------------------------------
+Item number: 1
+Title: How to get a good grade in DOS in 40 minutes a day.
+-------------------------------------------------------
+Item number: 2
+Title: RPCs for Noobs.
+-------------------------------------------------------
+
+===== Bazar.com Bookstore =====
+1. Search books by topic
+2. View book information
+3. Exit
+Choose an option: 2
+Enter book number: 1
+
+Book Information
+-------------------------------------------------------
+Item number: 1
+Title: How to get a good grade in DOS in 40 minutes a day.
+Topic: distributed systems
+Price: $50.00
+Quantity in stock: 10
+-------------------------------------------------------
+
+===== Bazar.com Bookstore =====
+1. Search books by topic
+2. View book information
+3. Exit
+Choose an option: 3
+
+Thank you for shopping with Bazar.com
