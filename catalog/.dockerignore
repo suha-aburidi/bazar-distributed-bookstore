@@ -1,0 +1,25 @@
+
+# Local SQLite databases and persistent data
+data/
+*.db
+*.sqlite
+*.sqlite3
+
+# Python cache files
+__pycache__/
+*.pyc
+*.pyo
+
+# Local development environments
+.venv/
+venv/
+
+# Git and editor files
+.git/
+.vscode/
+.idea/
+
+# Environment and temporary files
+.env
+.env.*
+*.log

@@ -1,3 +1,4 @@
+
 services:
   frontend:
     build: ./frontend
@@ -11,6 +12,8 @@ services:
     build: ./catalog
     ports:
       - "5001:5001"
+    volumes:
+      - catalog_data:/app/data
 
   order:
     build: ./order
@@ -18,3 +21,6 @@ services:
       - "5002:5002"
     depends_on:
       - catalog
+
+volumes:
+  catalog_data:
