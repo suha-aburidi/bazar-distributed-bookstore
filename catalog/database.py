@@ -22,11 +22,18 @@ BOOKS = [
 ]
 
 
+def get_connection():
+    """Create a database connection with a timeout."""
+    conn = sqlite3.connect(DB_PATH, timeout=10)
+    conn.row_factory = sqlite3.Row
+    return conn
+
+
 def init_db():
     """Initialize the catalog database and insert default books."""
     DATA_DIR.mkdir(parents=True, exist_ok=True)
 
-    with sqlite3.connect(DB_PATH) as conn:
+    with get_connection() as conn:
         conn.execute("""
             CREATE TABLE IF NOT EXISTS books (
                 id INTEGER PRIMARY KEY,
@@ -49,9 +56,7 @@ def init_db():
 
 def get_books_by_topic(topic):
     """Return books matching the specified topic."""
-    with sqlite3.connect(DB_PATH) as conn:
-        conn.row_factory = sqlite3.Row
-
+    with get_connection() as conn:
         rows = conn.execute(
             """
             SELECT id, title
@@ -67,9 +72,7 @@ def get_books_by_topic(topic):
 
 def get_book_by_id(book_id):
     """Return a book's details by its ID."""
-    with sqlite3.connect(DB_PATH) as conn:
-        conn.row_factory = sqlite3.Row
-
+    with get_connection() as conn:
         row = conn.execute(
             """
             SELECT id, title, topic, quantity, price
@@ -80,6 +83,63 @@ def get_book_by_id(book_id):
         ).fetchone()
 
         return dict(row) if row else None
+
+
+def update_book_price(book_id, new_price):
+    """Update a book's price."""
+    with get_connection() as conn:
+        cursor = conn.execute(
+            """
+            UPDATE books
+            SET price = ?
+            WHERE id = ?
+            """,
+            (new_price, book_id)
+        )
+
+        if cursor.rowcount == 0:
+            return None
+
+        row = conn.execute(
+            "SELECT id, title, topic, quantity, price FROM books WHERE id = ?",
+            (book_id,)
+        ).fetchone()
+
+        conn.commit()
+        return dict(row)
+
+
+def update_book_stock(book_id, delta):
+    """Atomically change stock without allowing negative quantities."""
+    with get_connection() as conn:
+        cursor = conn.execute(
+            """
+            UPDATE books
+            SET quantity = quantity + ?
+            WHERE id = ?
+              AND quantity + ? >= 0
+            """,
+            (delta, book_id, delta)
+        )
+
+        if cursor.rowcount == 0:
+            book = conn.execute(
+                "SELECT id FROM books WHERE id = ?",
+                (book_id,)
+            ).fetchone()
+
+            if book is None:
+                return None, "not_found"
+
+            return None, "insufficient_stock"
+
+        row = conn.execute(
+            "SELECT id, title, topic, quantity, price FROM books WHERE id = ?",
+            (book_id,)
+        ).fetchone()
+
+        conn.commit()
+        return dict(row), None
 
 
 if __name__ == "__main__":
