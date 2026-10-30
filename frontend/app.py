@@ -12,6 +12,7 @@ app.logger.setLevel(logging.INFO)
 
 # Docker Compose resolves "catalog" to the catalog service container.
 CATALOG_URL = os.getenv("CATALOG_URL", "http://catalog:5001")
+ORDER_URL = os.getenv("ORDER_URL", "http://order:5002")
 REQUEST_TIMEOUT = 5
 
 
@@ -134,6 +135,62 @@ def book_info(book_id):
             "error": "Invalid response from catalog service"
         }), 502
 
+@app.route("/purchase/<int:book_id>", methods=["POST"])
+def purchase_book(book_id):
+    """Forward a purchase request to the Order Service."""
+    app.logger.info(
+        "Frontend purchase request received for book ID: %d",
+        book_id
+    )
 
+    try:
+        response = requests.post(
+            f"{ORDER_URL}/purchase/{book_id}",
+            timeout=REQUEST_TIMEOUT
+        )
+
+        data = response.json()
+
+        if response.status_code == 200:
+            app.logger.info(
+                "Purchase successful for book ID: %d",
+                book_id
+            )
+        elif response.status_code == 404:
+            app.logger.warning(
+                "Purchase failed: book ID %d not found",
+                book_id
+            )
+        elif response.status_code == 409:
+            app.logger.warning(
+                "Purchase failed: book ID %d out of stock",
+                book_id
+            )
+        else:
+            app.logger.error(
+                "Purchase failed for book ID %d: status=%d",
+                book_id,
+                response.status_code
+            )
+
+        return jsonify(data), response.status_code
+
+    except requests.exceptions.RequestException:
+        app.logger.exception(
+            "Order Service unavailable during purchase of book ID: %d",
+            book_id
+        )
+        return jsonify({
+            "error": "Order Service is unavailable"
+        }), 503
+
+    except ValueError:
+        app.logger.exception(
+            "Invalid response from Order Service for book ID: %d",
+            book_id
+        )
+        return jsonify({
+            "error": "Invalid response from Order Service"
+        }), 502
 if __name__ == "__main__":
     app.run(host="0.0.0.0", port=5000)
