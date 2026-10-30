@@ -1,6 +1,7 @@
 
 import logging
 import os
+import sqlite3
 
 import requests
 from flask import Flask, jsonify
@@ -77,11 +78,44 @@ def purchase(book_id):
         stock_response.raise_for_status()
 
         # Store the successful purchase in the SQLite database.
-        order_id = save_order(
-            book_id=book_id,
-            book_title=book["title"],
-            price=book["price"]
-        )
+        try:
+            order_id = save_order(
+                book_id=book_id,
+                book_title=book["title"],
+                price=book["price"]
+            )
+
+        except sqlite3.Error:
+            app.logger.exception(
+                "Failed to save order for book ID: %d",
+                book_id
+            )
+
+            # Compensating action:
+            # Restore the stock if saving the order fails.
+            try:
+                restore_response = requests.patch(
+                    f"{CATALOG_URL}/stock/{book_id}",
+                    json={"delta": 1},
+                    timeout=5
+                )
+
+                restore_response.raise_for_status()
+
+                app.logger.info(
+                    "Stock restored for book ID: %d",
+                    book_id
+                )
+
+            except requests.exceptions.RequestException:
+                app.logger.exception(
+                    "CRITICAL: Failed to restore stock for book ID: %d",
+                    book_id
+                )
+
+            return jsonify({
+                "error": "Failed to save order"
+            }), 500
 
         app.logger.info(
             "Purchase completed: order ID %d, book ID %d",
