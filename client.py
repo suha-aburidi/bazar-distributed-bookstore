@@ -65,13 +65,47 @@ def book_info(book_id):
         print(f"Invalid book information: {error}")
 
 
+def purchase_book(book_id):
+    """Purchase a book and display the result."""
+    try:
+        response = requests.post(
+            f"{FRONTEND_URL}/purchase/{book_id}",
+            timeout=REQUEST_TIMEOUT
+        )
+
+        if response.status_code == 404:
+            print(f"\nBook {book_id} was not found.")
+            return
+
+        if response.status_code == 409:
+            print(f"\nBook {book_id} is out of stock.")
+            return
+
+        response.raise_for_status()
+        order = response.json()
+
+        print("\nPurchase Result")
+        print("-" * 55)
+        print(f"bought book {order['title']}")
+        print(f"Order ID: {order['order_id']}")
+        print(f"Price: ${order['price']:.2f}")
+        print(f"Status: {order['status']}")
+        print("-" * 55)
+
+    except requests.exceptions.RequestException as error:
+        print(f"Purchase failed: {error}")
+    except (ValueError, KeyError, TypeError) as error:
+        print(f"Invalid purchase response: {error}")
+
+
 def main():
     """Run the bookstore command-line client."""
     while True:
         print("\n===== Bazar.com Bookstore =====")
         print("1. Search books by topic")
         print("2. View book information")
-        print("3. Exit")
+        print("3. Purchase a book")
+        print("4. Exit")
 
         choice = input("Choose an option: ").strip()
 
@@ -92,7 +126,15 @@ def main():
                 print("Please enter a valid book number.")
 
         elif choice == "3":
-            print("\nThank you for shopping with Bazar.com ")
+            book_id = input("Enter book number to purchase: ").strip()
+
+            if book_id.isdigit():
+                purchase_book(int(book_id))
+            else:
+                print("Please enter a valid book number.")
+
+        elif choice == "4":
+            print("\nThank you for shopping with Bazar.com")
             break
 
         else:

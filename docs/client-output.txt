@@ -5,7 +5,8 @@ Bazar.com - Client Execution Output
 ===== Bazar.com Bookstore =====
 1. Search books by topic
 2. View book information
-3. Exit
+3. Purchase a book
+4. Exit
 Choose an option: 1
 Enter topic: distributed systems
 
@@ -21,7 +22,8 @@ Title: RPCs for Noobs.
 ===== Bazar.com Bookstore =====
 1. Search books by topic
 2. View book information
-3. Exit
+3. Purchase a book
+4. Exit
 Choose an option: 2
 Enter book number: 1
 
@@ -37,7 +39,24 @@ Quantity in stock: 10
 ===== Bazar.com Bookstore =====
 1. Search books by topic
 2. View book information
-3. Exit
+3. Purchase a book
+4. Exit
 Choose an option: 3
+Enter book number to purchase: 1
+
+Purchase Result
+-------------------------------------------------------
+bought book How to get a good grade in DOS in 40 minutes a day.
+Order ID: 6
+Price: $50.00
+Status: success
+-------------------------------------------------------
+
+===== Bazar.com Bookstore =====
+1. Search books by topic
+2. View book information
+3. Purchase a book
+4. Exit
+Choose an option: 4
 
 Thank you for shopping with Bazar.com
