@@ -7,6 +7,8 @@ DATA_DIR = Path(__file__).resolve().parent / "data"
 DB_PATH = DATA_DIR / "catalog.db"
 
 # Initial bookstore catalog
+
+# Initial bookstore catalog
 BOOKS = [
     (1, "How to get a good grade in DOS in 40 minutes a day.",
      "distributed systems", 10, 50.0),
@@ -18,7 +20,17 @@ BOOKS = [
      "undergraduate school", 10, 40.0),
 
     (4, "Cooking for the Impatient Undergrad.",
-     "undergraduate school", 10, 30.0)
+     "undergraduate school", 10, 30.0),
+
+    # New books added in Lab 2
+    (5, "How to finish Project 3 on time",
+     "distributed systems", 10, 45.0),
+
+    (6, "Why theory classes are so hard.",
+     "undergraduate school", 10, 35.0),
+
+    (7, "Spring in the Pioneer Valley",
+     "undergraduate school", 10, 25.0)
 ]
 
 
