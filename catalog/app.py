@@ -1,6 +1,8 @@
 
 import logging
 import os
+import requests
+from threading import Lock
 
 from flask import Flask, jsonify, request
 from database import (
@@ -8,10 +10,27 @@ from database import (
     get_books_by_topic,
     get_book_by_id,
     update_book_price,
-    update_book_stock
+    update_book_stock,
+    sync_book
 )
 
 app = Flask(__name__)
+
+# Replication configuration
+REPLICA_ID = os.getenv("REPLICA_ID", "1")
+
+PRIMARY_URL = os.getenv(
+    "PRIMARY_URL", "http://127.0.0.1:5001"
+)
+
+BACKUP_URL = os.getenv(
+    "BACKUP_URL", "http://127.0.0.1:5003"
+)
+
+IS_PRIMARY = REPLICA_ID == "1"
+
+# Serialize concurrent write operations
+write_lock = Lock()
 
 # Enable application-level logging for catalog operations.
 app.logger.setLevel(logging.INFO)
@@ -180,6 +199,53 @@ def change_stock(book_id):
 
     return jsonify({
         "message": "Stock updated successfully",
+        "book": book
+    }), 200
+
+
+
+
+@app.route("/internal/sync/<int:book_id>", methods=["PUT"])
+def replicate_book(book_id):
+    """Apply a replicated book update on the backup."""
+
+    if IS_PRIMARY:
+        return jsonify({
+            "error": "Replication must target the backup"
+        }), 403
+
+    data = request.get_json(silent=True)
+
+    if not isinstance(data, dict):
+        return jsonify({"error": "Invalid data"}), 400
+
+    price = data.get("price")
+    quantity = data.get("quantity")
+
+    if (
+        isinstance(price, bool)
+        or not isinstance(price, (int, float))
+        or not 0 <= price < float("inf")
+        or isinstance(quantity, bool)
+        or not isinstance(quantity, int)
+        or quantity < 0
+    ):
+        return jsonify({
+            "error": "Invalid price or quantity"
+        }), 400
+
+    with write_lock:
+        book = sync_book(book_id, price, quantity)
+
+    if book is None:
+        return jsonify({"error": "Book not found"}), 404
+
+    app.logger.info(
+        "Replicated book %d successfully", book_id
+    )
+
+    return jsonify({
+        "message": "Replication successful",
         "book": book
     }), 200
 

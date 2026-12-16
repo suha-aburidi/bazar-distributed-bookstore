@@ -158,6 +158,26 @@ def update_book_stock(book_id, delta):
         conn.commit()
         return dict(row), None
 
+  
+def sync_book(book_id, price, quantity):
+    """Apply the primary replica's book state locally."""
+    with get_connection() as conn:
+        cursor = conn.execute(
+            """
+            UPDATE books
+            SET price = ?, quantity = ?
+            WHERE id = ?
+            """,
+            (price, quantity, book_id)
+        )
+
+        if cursor.rowcount == 0:
+            return None
+
+        conn.commit()
+
+    return get_book_by_id(book_id)
+
 
 if __name__ == "__main__":
     init_db()
