@@ -4,11 +4,27 @@ import os
 import sqlite3
 
 import requests
-from flask import Flask, jsonify
-
+from flask import Flask, jsonify, request
+from threading import Lock
 from database import init_db, save_order, get_orders
-
+from database import get_order_by_id, sync_order
 app = Flask(__name__)
+
+REPLICA_ID = os.getenv("REPLICA_ID", "1")
+
+PRIMARY_URL = os.getenv(
+    "ORDER_PRIMARY_URL",
+    "http://127.0.0.1:5002"
+)
+
+BACKUP_URL = os.getenv(
+    "ORDER_BACKUP_URL",
+    "http://127.0.0.1:5004"
+)
+
+IS_PRIMARY = REPLICA_ID == "1"
+
+write_lock = Lock()
 
 # Configure logging for order service operations.
 app.logger.setLevel(logging.INFO)
@@ -160,6 +176,73 @@ def list_orders():
     return jsonify({
         "orders": orders,
         "count": len(orders)
+    }), 200
+
+@app.route("/internal/sync/order", methods=["PUT"])
+def replicate_order():
+    if IS_PRIMARY:
+        return jsonify({
+            "error": "Replication must target the backup"
+        }), 403
+
+    order = request.get_json(silent=True)
+
+    required_fields = {
+        "id",
+        "book_id",
+        "book_title",
+        "price",
+        "quantity",
+        "status",
+        "created_at"
+    }
+
+    if not isinstance(order, dict):
+        return jsonify({
+            "error": "Invalid order data"
+        }), 400
+
+    if set(order.keys()) != required_fields:
+        return jsonify({
+            "error": "Invalid order fields"
+        }), 400
+
+    if any(
+        type(order[field]) is not int or order[field] <= 0
+        for field in ("id", "book_id", "quantity")
+    ):
+        return jsonify({
+            "error": "Invalid order identifiers or quantity"
+        }), 400
+
+    if (
+        type(order["price"]) not in (int, float)
+        or not 0 <= order["price"] < float("inf")
+    ):
+        return jsonify({
+            "error": "Invalid price"
+        }), 400
+
+    if any(
+        not isinstance(order[field], str) or not order[field]
+        for field in ("book_title", "status", "created_at")
+    ):
+        return jsonify({
+            "error": "Invalid order text fields"
+        }), 400
+
+    with write_lock:
+        try:
+            saved_order = sync_order(order)
+
+        except ValueError:
+            return jsonify({
+                "error": "Conflicting order data"
+            }), 409
+
+    return jsonify({
+        "message": "Replication successful",
+        "order": saved_order
     }), 200
 
 
