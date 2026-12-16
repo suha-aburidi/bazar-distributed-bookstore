@@ -26,6 +26,59 @@ IS_PRIMARY = REPLICA_ID == "1"
 
 write_lock = Lock()
 
+def forward_purchase_to_primary(book_id):
+    """Forward a purchase request to the primary replica."""
+
+    try:
+        response = requests.post(
+            f"{PRIMARY_URL}/purchase/{book_id}",
+            timeout=60
+        )
+
+        return jsonify(response.json()), response.status_code
+
+    except (requests.RequestException, ValueError):
+        return jsonify({
+            "error": "Primary replica unavailable",
+            "purchase_outcome": "unknown"
+        }), 503
+
+
+def backup_is_available():
+    """Check whether the backup is running."""
+
+    try:
+        response = requests.get(
+            f"{BACKUP_URL}/health",
+            timeout=2
+        )
+
+        return response.status_code == 200
+
+    except requests.RequestException:
+        return False
+
+
+def replicate_to_backup(order):
+    """Send the completed order to the backup replica."""
+
+    try:
+        response = requests.put(
+            f"{BACKUP_URL}/internal/sync/order",
+            json=order,
+            timeout=5
+        )
+
+        response.raise_for_status()
+        return True
+
+    except requests.RequestException as error:
+        app.logger.error(
+            "Order replication failed: %s", error
+        )
+
+        return False
+
 # Configure logging for order service operations.
 app.logger.setLevel(logging.INFO)
 
@@ -51,122 +104,127 @@ def health():
 
 @app.route("/purchase/<int:book_id>", methods=["POST"])
 def purchase(book_id):
-    """Purchase one copy of a book and record the order."""
-    app.logger.info("Purchase requested for book ID: %d", book_id)
+    """Purchase a book and replicate the completed order."""
 
-    try:
-        # Retrieve book details from the catalog service.
-        info_response = requests.get(
-            f"{CATALOG_URL}/info/{book_id}",
-            timeout=5
-        )
+    if not IS_PRIMARY:
+        return forward_purchase_to_primary(book_id)
 
-        if info_response.status_code == 404:
+    with write_lock:
+
+        if not backup_is_available():
             return jsonify({
-                "error": "Book not found"
-            }), 404
+                "error": "Backup replica unavailable",
+                "purchase_applied": False
+            }), 503
 
-        info_response.raise_for_status()
-        book = info_response.json()
-
-        # Atomically decrement stock by one copy.
-        # The catalog service rejects the update if stock is insufficient.
-        stock_response = requests.patch(
-            f"{CATALOG_URL}/stock/{book_id}",
-            json={"delta": -1},
-            timeout=5
-        )
-
-        if stock_response.status_code == 404:
-            return jsonify({
-                "error": "Book not found"
-            }), 404
-
-        if stock_response.status_code == 409:
-            app.logger.warning(
-                "Purchase rejected: book %d is out of stock",
-                book_id
-            )
-            return jsonify({
-                "error": "Book is out of stock"
-            }), 409
-
-        stock_response.raise_for_status()
-
-        # Store the successful purchase in the SQLite database.
         try:
-            order_id = save_order(
-                book_id=book_id,
-                book_title=book["title"],
-                price=book["price"]
+            info_response = requests.get(
+                f"{CATALOG_URL}/info/{book_id}",
+                timeout=5
             )
 
-        except sqlite3.Error:
-            app.logger.exception(
-                "Failed to save order for book ID: %d",
-                book_id
+            if info_response.status_code == 404:
+                return jsonify({
+                    "error": "Book not found"
+                }), 404
+
+            info_response.raise_for_status()
+            book = info_response.json()
+
+            stock_response = requests.patch(
+                f"{CATALOG_URL}/stock/{book_id}",
+                json={"delta": -1},
+                timeout=20
             )
 
-            # Compensating action:
-            # Restore the stock if saving the order fails.
+            if stock_response.status_code == 404:
+                return jsonify({
+                    "error": "Book not found"
+                }), 404
+
+            if stock_response.status_code == 409:
+                return jsonify({
+                    "error": "Book is out of stock"
+                }), 409
+
+            stock_response.raise_for_status()
+
+            book = stock_response.json()["book"]
+
             try:
-                restore_response = requests.patch(
-                    f"{CATALOG_URL}/stock/{book_id}",
-                    json={"delta": 1},
-                    timeout=5
+                order_id = save_order(
+                    book_id=book_id,
+                    book_title=book["title"],
+                    price=book["price"]
                 )
 
-                restore_response.raise_for_status()
+            except sqlite3.Error:
+                app.logger.exception("Failed to save order")
 
-                app.logger.info(
-                    "Stock restored for book ID: %d",
-                    book_id
-                )
+                stock_restored = False
 
-            except requests.exceptions.RequestException:
-                app.logger.exception(
-                    "CRITICAL: Failed to restore stock for book ID: %d",
-                    book_id
-                )
+                try:
+                    restore_response = requests.patch(
+                        f"{CATALOG_URL}/stock/{book_id}",
+                        json={"delta": 1},
+                        timeout=20
+                    )
+
+                    restore_response.raise_for_status()
+                    stock_restored = True
+
+                except requests.RequestException:
+                    app.logger.exception(
+                        "Failed to restore stock"
+                    )
+
+                return jsonify({
+                    "error": "Failed to save order",
+                    "stock_restored": stock_restored
+                }), 500
+
+            order = get_order_by_id(order_id)
+
+            if order is None or not replicate_to_backup(order):
+                return jsonify({
+                    "error": "Order replication failed",
+                    "order_id": order_id,
+                    "local_order_saved": True
+                }), 503
+
+            app.logger.info(
+                "Order %d saved and replicated",
+                order_id
+            )
 
             return jsonify({
-                "error": "Failed to save order"
-            }), 500
+                "message": "Purchase completed successfully",
+                "order_id": order_id,
+                "book_id": book_id,
+                "title": book["title"],
+                "price": book["price"],
+                "quantity": 1,
+                "status": "success"
+            }), 200
 
-        app.logger.info(
-            "Purchase completed: order ID %d, book ID %d",
-            order_id,
-            book_id
-        )
+        except requests.RequestException:
+            app.logger.exception(
+                "Catalog communication failed"
+            )
 
-        return jsonify({
-            "message": "Purchase completed successfully",
-            "order_id": order_id,
-            "book_id": book_id,
-            "title": book["title"],
-            "price": book["price"],
-            "quantity": 1,
-            "status": "success"
-        }), 200
+            return jsonify({
+                "error": "Catalog service unavailable",
+                "purchase_outcome": "unknown"
+            }), 503
 
-    except requests.exceptions.RequestException:
-        app.logger.exception(
-            "Catalog communication failed for book %d",
-            book_id
-        )
-        return jsonify({
-            "error": "Catalog service unavailable"
-        }), 503
+        except (KeyError, ValueError, TypeError):
+            app.logger.exception(
+                "Invalid catalog response"
+            )
 
-    except (KeyError, ValueError, TypeError):
-        app.logger.exception(
-            "Invalid catalog response for book %d",
-            book_id
-        )
-        return jsonify({
-            "error": "Invalid catalog response"
-        }), 502
-
+            return jsonify({
+                "error": "Invalid catalog response"
+            }), 502
 
 @app.route("/orders", methods=["GET"])
 def list_orders():
