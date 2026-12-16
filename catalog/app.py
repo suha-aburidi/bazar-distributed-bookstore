@@ -48,6 +48,19 @@ def forward_to_primary(path, data):
             "error": "Primary replica unavailable"
         }), 503
 
+def backup_is_available():
+    """Check backup availability before a local write."""
+    try:
+        response = requests.get(
+            f"{BACKUP_URL}/health",
+            timeout=2
+        )
+
+        return response.status_code == 200
+
+    except requests.RequestException:
+        return False
+
 
 def replicate_to_backup(book):
     """Synchronize the final book state with the backup."""
@@ -156,7 +169,14 @@ def change_price(book_id):
             f"/price/{book_id}", data
         )
 
+   
     with write_lock:
+        if not backup_is_available():
+            return jsonify({
+                "error": "Backup replica unavailable",
+                "local_update_applied": False
+            }), 503
+
         book = update_book_price(book_id, new_price)
 
         if book is None:
@@ -206,6 +226,12 @@ def change_stock(book_id):
         )
 
     with write_lock:
+        if not backup_is_available():
+            return jsonify({
+                "error": "Backup replica unavailable",
+                "local_update_applied": False
+            }), 503
+
         book, error = update_book_stock(book_id, delta)
 
         if error == "not_found":
