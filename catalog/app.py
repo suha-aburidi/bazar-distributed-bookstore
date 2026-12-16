@@ -32,6 +32,44 @@ IS_PRIMARY = REPLICA_ID == "1"
 # Serialize concurrent write operations
 write_lock = Lock()
 
+def forward_to_primary(path, data):
+    """Forward a write request from backup to primary."""
+    try:
+        response = requests.patch(
+            f"{PRIMARY_URL}{path}",
+            json=data,
+            timeout=15
+        )
+
+        return jsonify(response.json()), response.status_code
+
+    except (requests.RequestException, ValueError):
+        return jsonify({
+            "error": "Primary replica unavailable"
+        }), 503
+
+
+def replicate_to_backup(book):
+    """Synchronize the final book state with the backup."""
+    try:
+        response = requests.put(
+            f"{BACKUP_URL}/internal/sync/{book['id']}",
+            json={
+                "price": book["price"],
+                "quantity": book["quantity"]
+            },
+            timeout=5
+        )
+
+        response.raise_for_status()
+
+        return True
+
+    except requests.RequestException as error:
+        app.logger.error("Replication failed: %s", error)
+        return False
+
+
 # Enable application-level logging for catalog operations.
 app.logger.setLevel(logging.INFO)
 
@@ -89,18 +127,14 @@ def book_info(book_id):
     return jsonify(book), 200
 
 
+
 @app.route("/price/<int:book_id>", methods=["PATCH"])
 def change_price(book_id):
-    """Update the price of a book."""
-    app.logger.info("Price update requested for book ID: %d", book_id)
+    """Update and replicate the price of a book."""
 
     data = request.get_json(silent=True)
 
     if not isinstance(data, dict) or "price" not in data:
-        app.logger.warning(
-            "Price update rejected for book ID %d: missing price",
-            book_id
-        )
         return jsonify({
             "error": "A price is required"
         }), 400
@@ -112,49 +146,48 @@ def change_price(book_id):
         or not isinstance(new_price, (int, float))
         or not 0 <= new_price < float("inf")
     ):
-        app.logger.warning(
-            "Price update rejected for book ID %d: invalid price",
-            book_id
-        )
         return jsonify({
             "error": "Price must be a non-negative finite number"
         }), 400
 
-    book = update_book_price(book_id, new_price)
+    # Only the primary executes public write requests.
+    if not IS_PRIMARY:
+        return forward_to_primary(
+            f"/price/{book_id}", data
+        )
 
-    if book is None:
-        app.logger.warning(
-            "Price update failed: book ID %d not found",
+    with write_lock:
+        book = update_book_price(book_id, new_price)
+
+        if book is None:
+            return jsonify({
+                "error": "Book not found"
+            }), 404
+
+        if not replicate_to_backup(book):
+            return jsonify({
+                "error": "Replication failed",
+                "local_update_applied": True
+            }), 503
+
+        app.logger.info(
+            "Price updated on both replicas: book %d",
             book_id
         )
+
         return jsonify({
-            "error": "Book not found"
-        }), 404
-
-    app.logger.info(
-        "Price updated successfully for book ID %d: %.2f",
-        book_id,
-        new_price
-    )
-
-    return jsonify({
-        "message": "Price updated successfully",
-        "book": book
-    }), 200
+            "message": "Price updated successfully",
+            "book": book
+        }), 200
 
 
 @app.route("/stock/<int:book_id>", methods=["PATCH"])
 def change_stock(book_id):
-    """Atomically update the stock of a book."""
-    app.logger.info("Stock update requested for book ID: %d", book_id)
+    """Update and replicate the stock of a book."""
 
     data = request.get_json(silent=True)
 
     if not isinstance(data, dict) or "delta" not in data:
-        app.logger.warning(
-            "Stock update rejected for book ID %d: missing delta",
-            book_id
-        )
         return jsonify({
             "error": "A stock delta is required"
         }), 400
@@ -162,45 +195,44 @@ def change_stock(book_id):
     delta = data["delta"]
 
     if isinstance(delta, bool) or not isinstance(delta, int):
-        app.logger.warning(
-            "Stock update rejected for book ID %d: invalid delta",
-            book_id
-        )
         return jsonify({
             "error": "Stock delta must be an integer"
         }), 400
 
-    book, error = update_book_stock(book_id, delta)
+    # Forward backup write requests to the primary.
+    if not IS_PRIMARY:
+        return forward_to_primary(
+            f"/stock/{book_id}", data
+        )
 
-    if error == "not_found":
-        app.logger.warning(
-            "Stock update failed: book ID %d not found",
+    with write_lock:
+        book, error = update_book_stock(book_id, delta)
+
+        if error == "not_found":
+            return jsonify({
+                "error": "Book not found"
+            }), 404
+
+        if error == "insufficient_stock":
+            return jsonify({
+                "error": "Insufficient stock"
+            }), 409
+
+        if not replicate_to_backup(book):
+            return jsonify({
+                "error": "Replication failed",
+                "local_update_applied": True
+            }), 503
+
+        app.logger.info(
+            "Stock updated on both replicas: book %d",
             book_id
         )
+
         return jsonify({
-            "error": "Book not found"
-        }), 404
-
-    if error == "insufficient_stock":
-        app.logger.warning(
-            "Stock update rejected for book ID %d: insufficient stock",
-            book_id
-        )
-        return jsonify({
-            "error": "Insufficient stock"
-        }), 409
-
-    app.logger.info(
-        "Stock updated successfully for book ID %d: delta=%d, quantity=%d",
-        book_id,
-        delta,
-        book["quantity"]
-    )
-
-    return jsonify({
-        "message": "Stock updated successfully",
-        "book": book
-    }), 200
+            "message": "Stock updated successfully",
+            "book": book
+        }), 200
 
 
 
