@@ -1,10 +1,15 @@
 
+import os
 import sqlite3
 from pathlib import Path
 
-# Store the database in the catalog service data directory
+# Identify the current catalog replica
+REPLICA_ID = os.getenv("REPLICA_ID", "1")
+
+# Each replica has its own SQLite database
 DATA_DIR = Path(__file__).resolve().parent / "data"
-DB_PATH = DATA_DIR / "catalog.db"
+DB_PATH = DATA_DIR / f"catalog{REPLICA_ID}.db"
+
 
 # Initial bookstore catalog
 
