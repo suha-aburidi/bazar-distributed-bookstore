@@ -4,10 +4,17 @@ import os
 from datetime import datetime
 
 # Store the SQLite database inside the order service directory.
+
+REPLICA_ID = os.getenv("REPLICA_ID", "1")
+
 DB_PATH = os.environ.get(
     "ORDER_DB_PATH",
-    os.path.join(os.path.dirname(__file__), "orders.db")
+    os.path.join(
+        os.path.dirname(__file__),
+        f"orders{REPLICA_ID}.db"
+    )
 )
+
 
 
 def get_connection():
