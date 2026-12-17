@@ -24,3 +24,14 @@ Thumbs.db
 
 # Temporary files
 *.log
+
+# Local tests and generated experiment files
+/tests/
+/docs/lab2/*test*.txt
+/docs/lab2/results/
+/docs/lab2/graphs/
+/docs/lab2/README.md
+/docs/lab2/design.md
+
+# Office lock files
+~$*

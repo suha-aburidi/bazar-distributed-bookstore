@@ -1,205 +1,115 @@
-
 # Bazar.com - Distributed Online Bookstore
 
-## Project Overview
+Bazar.com is a Python bookstore for the Distributed Operating Systems (DOS) course. The command-line client lets users search by topic, check prices and stock, and purchase one copy of a book at a time.
 
-Bazar.com is a multi-tier online bookstore developed for the Distributed and Operating Systems (DOS) course.
+Lab 1 runs a single instance of each service. The Lab 2 frontend supports round-robin routing and in-memory caching. The backend on this branch uses the Lab 1 storage model, so the five-service configuration currently has independent, unsynchronized databases.
 
-The system uses a microservices architecture with three services:
+## Run Lab 1
 
-- **Frontend Service:** Receives client requests and communicates with backend services.
-- **Catalog Service:** Manages book information, prices, and stock quantities.
-- **Order Service:** Handles book purchases and order records.
+The CLI requires Python 3 and Requests. Docker Desktop runs the services through Docker Compose. The following PowerShell commands use the repository root as the working directory.
 
-Services communicate using HTTP REST APIs and exchange JSON data.
-
-## System Architecture
-
-```text
-Python CLI Client
-        |
-        v
-Frontend Service (Port 5000)
-        |
-        +----> Catalog Service (Port 5001)
-        |             |
-        |             v
-        |         SQLite Database
-        |
-        +----> Order Service (Port 5002)
-                      |
-                      v
-                 Catalog Service
+```powershell
+py -3 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install requests
+docker compose up -d --build
+docker compose ps
+.\.venv\Scripts\python.exe client.py
 ```
 
-Each service runs in a separate Docker container using Docker Compose.
+The CLI supports topic search (1), book details (2), purchase (3) and exit (4). A successful purchase creates an order and reduces the quantity by one.
 
-## Technologies
+### Service logs and shutdown
 
-- Python
-- Flask
-- SQLite
-- REST APIs
-- Docker and Docker Compose
-- Git and GitHub
+```powershell
+docker compose logs frontend catalog order
+docker compose down
+```
 
-## Book Catalog
+## How a request moves through the system
 
-The bookstore contains four books divided into two topics:
+The Flask services exchange JSON over HTTP REST APIs. Docker Compose runs each service in its own container.
 
-| ID | Book Title | Topic |
-|----|------------|-------|
+| Service | Lab 1 host port | Responsibility |
+| --- | --- | --- |
+| Frontend | 5000 | Receives client requests and routes them to Catalog or Order. |
+| Catalog | 5001 | Searches books and manages prices and stock in SQLite. |
+| Order | 5002 | Requests stock changes from Catalog and stores purchases in a separate SQLite database. |
+
+Catalog uses a conditional SQL update to prevent stock from falling below zero. If Order fails to save a purchase after the decrement, it attempts to restore the stock. Both databases use persistent Docker volumes.
+
+### Initial Lab 1 catalog
+
+| ID | Book title | Topic |
+| --- | --- | --- |
 | 1 | How to get a good grade in DOS in 40 minutes a day. | distributed systems |
 | 2 | RPCs for Noobs. | distributed systems |
 | 3 | Xen and the Art of Surviving Undergraduate School. | undergraduate school |
 | 4 | Cooking for the Impatient Undergrad. | undergraduate school |
 
+## REST API
 
-## Project Structure
+| Service | Method | Endpoint | Purpose |
+| --- | --- | --- | --- |
+| All | GET | `/health` | Check service status. |
+| Frontend, Catalog | GET | `/search/<topic>` | List matching IDs and titles. |
+| Frontend, Catalog | GET | `/info/<book_id>` | Return title, topic, price and quantity. |
+| Frontend, Order | POST | `/purchase/<book_id>` | Buy one copy. A missing book returns 404 and insufficient stock returns 409. |
+| Catalog | PATCH | `/price/<book_id>` | Set the price with a body such as `{"price":50}`. |
+| Catalog | PATCH | `/stock/<book_id>` | Adjust stock by a signed integer such as `{"delta":5}`. |
+| Order | GET | `/orders` | List saved purchases, newest first. |
 
-```text
-Bazar-DOS/
-|-- catalog/
-|   |-- app.py
-|   |-- database.py
-|   |-- Dockerfile
-|   `-- requirements.txt
-|-- frontend/
-|   |-- app.py
-|   |-- Dockerfile
-|   `-- requirements.txt
-|-- order/
-|-- docs/
-|   `-- client-output.txt
-|-- client.py
-|-- compose.yaml
-`-- README.md
+### Lab 1 request examples
+
+```powershell
+curl.exe "http://localhost:5000/search/distributed%20systems"
+curl.exe -i http://localhost:5000/info/1
+curl.exe http://localhost:5002/orders
 ```
 
+## Lab 2 - Replication, caching and consistency
 
-## How to Run
+[compose.lab2.yaml](compose.lab2.yaml) defines one frontend and two instances of each backend service. Each backend instance has its own SQLite volume. The two Compose configurations share host ports 5000–5002.
 
-### 1. Prerequisites
+| Container | Host port | Internal URL |
+| --- | --- | --- |
+| frontend | 5000 | `http://frontend:5000` |
+| catalog1 | 5001 | `http://catalog1:5001` |
+| catalog2 | 5003 | `http://catalog2:5001` |
+| order1 | 5002 | `http://order1:5002` |
+| order2 | 5004 | `http://order2:5002` |
 
-Install:
+### Frontend behavior
 
-- Python 3
-- Docker Desktop with Docker Compose
+The frontend uses separate thread-safe round-robin counters for Catalog and Order. Searches and uncached lookups rotate through `CATALOG_URLS`. Purchases rotate through `ORDER_URLS` and are never retried automatically.
 
-### 2. Start the Microservices
+The frontend caches validated, successful book lookups in memory. Lab 1 defaults to caching off and Lab 2 defaults to caching on. The `X-Cache` response header on `/info/<book_id>` shows how the request was handled.
 
-Open a terminal in the project directory and run:
+| X-Cache | Meaning |
+| --- | --- |
+| `HIT` | The frontend served a cached book without advancing the Catalog counter. |
+| `MISS` | The frontend requested the book from Catalog and caches a valid success response. |
+| `BYPASS` | Caching is disabled. The frontend forwards the lookup to Catalog. |
+| `BLOCKED` | An update is pending or superseded this read. The frontend returns HTTP 503 with `Retry-After: 1`. |
 
-```bash
-docker compose up -d --build
+### Backend integration
+
+Before changing a book's stock or price, the Catalog coordinator must call `POST /internal/cache/invalidate/<book_id>` and wait for HTTP 200 with the matching `operation_id`. After both replicas agree, it must call `POST /internal/cache/release/<book_id>` with the same identifier. Each new write uses a unique identifier.
+
+The frontend tracks pending writes and a version counter per book. A read that started before invalidation cannot repopulate the cache with stale data.
+
+### Verification and performance
+
+This command validates the five-service Compose configuration.
+
+```powershell
+docker compose -p bazar-lab2 -f compose.lab2.yaml config --quiet
 ```
 
-### 3. Install Client Dependencies
+The experiments require synchronized replicas, Catalog cache notifications and an isolated database for each service instance. Each run creates orders and changes stock and prices.
 
-```bash
-pip install requests
-```
+- [benchmark_lab2.py](benchmark_lab2.py) checks cache invalidation after a purchase, a restock and a price change. It also measures query and purchase times with caching off and on.
+- [plot_lab2.py](plot_lab2.py) turns completed, matching runs into a summary table and four graphs.
 
-### 4. Run the CLI Client
+## Documentation
 
-```bash
-python client.py
-```
-
-The client provides an interactive menu for searching books and viewing book information.
-
-### 5. View Service Logs
-
-```bash
-docker compose logs frontend catalog
-```
-
-### 6. Stop the Services
-
-```bash
-docker compose down
-```
-
-Do not use `docker compose down -v` unless you intend to delete persistent Docker volume data.
-
-## Implemented REST APIs
-
-### Frontend Service
-
-| Method | Endpoint | Description |
-|--------|----------|-------------|
-| GET | `/health` | Check service status |
-| GET | `/search/<topic>` | Search books by topic |
-| GET | `/info/<book_id>` | Retrieve book information |
-
-### Catalog Service
-
-| Method | Endpoint | Description |
-|--------|----------|-------------|
-| GET | `/health` | Check service status |
-| GET | `/search/<topic>` | Search books by topic |
-| GET | `/info/<book_id>` | Retrieve book information |
-| PATCH | `/price/<book_id>` | Update a book's price |
-| PATCH | `/stock/<book_id>` | Atomically update book stock |
-
-## Example Requests
-
-Search for books:
-
-```bash
-curl "http://localhost:5000/search/distributed%20systems"
-```
-
-Get book information:
-
-```bash
-curl "http://localhost:5000/info/1"
-```
-
-Update book price:
-
-```bash
-curl -X PATCH "http://localhost:5001/price/1" -H "Content-Type: application/json" -d '{"price":50}'
-```
-
-Update book stock:
-
-```bash
-curl -X PATCH "http://localhost:5001/stock/1" -H "Content-Type: application/json" -d '{"delta":-1}'
-```
-
-## Persistence and Concurrency
-
-The Catalog Service uses SQLite to store book information persistently.
-
-A Docker named volume preserves catalog data when containers are recreated.
-
-Stock updates use an atomic SQL statement to prevent negative stock quantities when concurrent requests occur.
-
-## Logging
-
-The Frontend and Catalog services record application-level logs for incoming requests, successful operations, and errors.
-
-Docker Compose can be used to inspect service logs.
-
-## Current Development Status
-
-Completed:
-
-- Catalog database initialization
-- Book search and information retrieval
-- Book price and stock updates
-- Atomic stock updates and concurrency testing
-- Persistent catalog storage
-- Frontend integration with the Catalog Service
-- Python CLI Client for search and information requests
-- Frontend and Catalog application logging
-- Client execution output documentation
-
-
-## Course
-
-Distributed and Operating Systems (DOS)
-
-Project: Lab 1 - Bazar.com
-```
+- [Lab 1 report](docs/Bazar_report.pdf), [CLI output](docs/client-output.txt) and [Order service documentation](docs/order-service.md)
