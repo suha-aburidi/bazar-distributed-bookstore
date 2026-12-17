@@ -1,10 +1,17 @@
 
+import os
 import sqlite3
 from pathlib import Path
 
-# Store the database in the catalog service data directory
+# Identify the current catalog replica
+REPLICA_ID = os.getenv("REPLICA_ID", "1")
+
+# Each replica has its own SQLite database
 DATA_DIR = Path(__file__).resolve().parent / "data"
-DB_PATH = DATA_DIR / "catalog.db"
+DB_PATH = DATA_DIR / f"catalog{REPLICA_ID}.db"
+
+
+# Initial bookstore catalog
 
 # Initial bookstore catalog
 BOOKS = [
@@ -18,7 +25,17 @@ BOOKS = [
      "undergraduate school", 10, 40.0),
 
     (4, "Cooking for the Impatient Undergrad.",
-     "undergraduate school", 10, 30.0)
+     "undergraduate school", 10, 30.0),
+
+    # New books added in Lab 2
+    (5, "How to finish Project 3 on time",
+     "distributed systems", 10, 45.0),
+
+    (6, "Why theory classes are so hard.",
+     "undergraduate school", 10, 35.0),
+
+    (7, "Spring in the Pioneer Valley",
+     "undergraduate school", 10, 25.0)
 ]
 
 
@@ -140,6 +157,26 @@ def update_book_stock(book_id, delta):
 
         conn.commit()
         return dict(row), None
+
+  
+def sync_book(book_id, price, quantity):
+    """Apply the primary replica's book state locally."""
+    with get_connection() as conn:
+        cursor = conn.execute(
+            """
+            UPDATE books
+            SET price = ?, quantity = ?
+            WHERE id = ?
+            """,
+            (price, quantity, book_id)
+        )
+
+        if cursor.rowcount == 0:
+            return None
+
+        conn.commit()
+
+    return get_book_by_id(book_id)
 
 
 if __name__ == "__main__":
