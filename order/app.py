@@ -17,7 +17,7 @@ app = Flask(__name__)
 
 # Replication configuration
 REPLICA_ID = os.getenv("REPLICA_ID", "1")
-IS_PRIMARY = REPLICA_ID == "1"
+IS_PRIMARY = REPLICA_ID in ("1", "order1")
 
 # Peer configuration for Docker and local testing
 PEER_URL = os.getenv(

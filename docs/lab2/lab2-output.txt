@@ -1,0 +1,142 @@
+Bazar.com | Lab 2 Program Execution Output
+========================================================================
+Independent captures from 17 December 2026. Times are UTC.
+HTTP excerpts retain selected headers and compact JSON. Log prefixes are shortened.
+
+1. System startup and service status
+------------------------------------------------------------------------
+bazar-lab2 | Running deployment, checked after experiments A-C
+$ docker compose -p bazar-lab2 -f compose.lab2.yaml ps --format '{{.Service}} {{.State}}'
+catalog1 running
+catalog2 running
+frontend running
+order1 running
+order2 running
+$ curl.exe -fsS http://127.0.0.1:5000/health
+{"service":"frontend","status":"running"}
+$ curl.exe -fsS http://127.0.0.1:5001/health
+{"service":"catalog","status":"running"}
+$ curl.exe -fsS http://127.0.0.1:5002/health
+{"service":"order","status":"running"}
+$ curl.exe -fsS http://127.0.0.1:5003/health
+{"service":"catalog","status":"running"}
+$ curl.exe -fsS http://127.0.0.1:5004/health
+{"service":"order","status":"running"}
+
+2. Book catalog
+------------------------------------------------------------------------
+Current deployment | The three Lab 2 additions have IDs 5, 6 and 7.
+$ curl.exe -fsS http://127.0.0.1:5000/search/distributed%20systems
+{"topic":"distributed systems","books":[
+  {"id":1,"title":"How to get a good grade in DOS in 40 minutes a day."},
+  {"id":2,"title":"RPCs for Noobs."},
+  {"id":5,"title":"How to finish Project 3 on time"}]}
+$ curl.exe -fsS http://127.0.0.1:5000/search/undergraduate%20school
+{"topic":"undergraduate school","books":[
+  {"id":3,"title":"Xen and the Art of Surviving Undergraduate School."},
+  {"id":4,"title":"Cooking for the Impatient Undergrad."},
+  {"id":6,"title":"Why theory classes are so hard."},
+  {"id":7,"title":"Spring in the Pioneer Valley"}]}
+GET /info/1 through /info/7 on ports 5001 and 5003
+Comparison summary: all 7 complete book records matched. Example from both replicas:
+{"id":1,"price":60.0,"quantity":14,"title":"How to get a good grade in DOS in 40 minutes a day.","topic":"distributed systems"}
+
+3. Round Robin load balancing
+------------------------------------------------------------------------
+Frontend log | Earlier bazar-lab2 lookup sequence
+frontend-1 | 18:23:45,038 Forwarding to http://catalog2:5001/info/2
+frontend-1 | 18:23:45,088 Forwarding to http://catalog1:5001/info/3
+frontend-1 | 18:23:45,145 Forwarding to http://catalog2:5001/info/4
+frontend-1 | 18:23:45,186 Forwarding to http://catalog1:5001/info/5
+Frontend log | Separate concurrency run, book 1
+frontend-1 | 18:50:06,086 Forwarding to http://order1:5002/purchase/1
+frontend-1 | 18:50:06,090 Forwarding to http://order2:5002/purchase/1
+frontend-1 | 18:50:06,094 Forwarding to http://order1:5002/purchase/1
+frontend-1 | 18:50:06,096 Forwarding to http://order2:5002/purchase/1
+frontend-1 | 18:50:06,098 Forwarding to http://order1:5002/purchase/1
+The Frontend selects the receiving replica. A backup forwards writes to its primary.
+
+4. In-memory cache
+------------------------------------------------------------------------
+Concurrency run | Recorded warm-up before the five purchases
+GET http://127.0.0.1:15080/info/1  -> HTTP 200  X-Cache: MISS
+{"id":1,"price":50.0,"quantity":10,"title":"How to get a good grade in DOS in 40 minutes a day.","topic":"distributed systems"}
+GET http://127.0.0.1:15080/info/1  -> HTTP 200  X-Cache: HIT
+{"id":1,"price":50.0,"quantity":10,"title":"How to get a good grade in DOS in 40 minutes a day.","topic":"distributed systems"}
+
+5. Cache disabled
+------------------------------------------------------------------------
+Independent benchmark | Pair 1, cache off, initial lookup
+GET http://127.0.0.1:16080/info/1  -> HTTP 200  X-Cache: BYPASS
+{"id":1,"price":50.0,"quantity":10,"title":"How to get a good grade in DOS in 40 minutes a day.","topic":"distributed systems"}
+frontend-1 | 19:00:31,449 BYPASS 1
+
+6. Purchase and replication
+------------------------------------------------------------------------
+bazar-lab2 | Earlier integration capture. Sections 6 and 7 cover the same purchase.
+$ curl.exe -si --max-time 6 http://127.0.0.1:5000/info/1
+HTTP/1.1 200 OK   X-Cache: HIT
+{"id":1,"price":50.0,"quantity":10,"title":"How to get a good grade in DOS in 40 minutes a day.","topic":"distributed systems"}
+$ curl.exe -i -sS --retry 0 --max-time 12 -X POST http://127.0.0.1:5000/purchase/1
+HTTP/1.1 200 OK
+{"book_id":1,"message":"Purchase completed successfully","order_id":1,"price":50.0,"quantity":1,"status":"success","title":"How to get a good grade in DOS in 40 minutes a day."}
+catalog1-1 | 18:37:17,901 Replication verified: book_id=1 attempt=1
+order1-1 | 18:37:17,923 Order replication verified: order_id=1 attempt=1
+GET /info/1 on ports 5001 and 5003 immediately after purchase | HTTP 200 on both
+{"id":1,"price":50.0,"quantity":9,"title":"How to get a good grade in DOS in 40 minutes a day.","topic":"distributed systems"}
+GET /orders on ports 5002 and 5004 | HTTP 200, identical response on both
+{"count":1,"orders":[{"book_id":1,"book_title":"How to get a good grade in DOS in 40 minutes a day.","created_at":"2026-12-17T18:37:17.906647","id":1,"price":50.0,"quantity":1,"status":"success"}]}
+
+7. Experiment A - Purchase
+------------------------------------------------------------------------
+Book 1 was cached at quantity 10. The purchase in section 6 reduced it to 9.
+frontend-1 | 18:37:17,880 /internal/cache/invalidate/1 operation='db0dd4ce-a786-4c55-8507-3278a361bf1d' pending=1
+frontend-1 | 18:37:17,904 /internal/cache/release/1 operation='db0dd4ce-a786-4c55-8507-3278a361bf1d' pending=0
+frontend-1 | 18:37:18,221 MISS 1
+frontend-1 | 18:37:18,258 HIT 1
+HTTP summary | GET /info/1 via Frontend: 200 MISS, then 200 HIT. Both returned quantity 9, price 50.0.
+
+8. Experiment B - Stock increase
+------------------------------------------------------------------------
+Before update: GET /info/1 via Frontend returned HTTP 200, X-Cache: HIT, quantity 9.
+$ curl.exe -si --retry 0 -X PATCH --json '{"delta":5}' http://127.0.0.1:5001/stock/1
+HTTP/1.1 200 OK
+{"book":{"id":1,"price":50.0,"quantity":14,"title":"How to get a good grade in DOS in 40 minutes a day.","topic":"distributed systems"},"message":"Stock updated successfully"}
+frontend-1 | 18:44:35,959 /internal/cache/invalidate/1 operation='ddf23744-e7ae-4423-8956-f77a9f02da5e' pending=1
+frontend-1 | 18:44:35,979 /internal/cache/release/1 operation='ddf23744-e7ae-4423-8956-f77a9f02da5e' pending=0
+frontend-1 | 18:44:36,056 MISS 1
+frontend-1 | 18:44:36,090 HIT 1
+HTTP summary | GET /info/1 via Frontend: 200 MISS, then 200 HIT. Both returned quantity 14, price 50.0.
+Replica comparison | GET /info/1: catalog1 = 14 copies, catalog2 = 14 copies.
+
+9. Experiment C - Price change
+------------------------------------------------------------------------
+Before update: GET /info/1 via Frontend returned HTTP 200, X-Cache: HIT, price 50.0.
+$ curl.exe -si --retry 0 -X PATCH --json '{"price":60.0}' http://127.0.0.1:5003/price/1
+HTTP/1.1 200 OK
+{"book":{"id":1,"price":60.0,"quantity":14,"title":"How to get a good grade in DOS in 40 minutes a day.","topic":"distributed systems"},"message":"Price updated successfully"}
+Access logs | catalog2 (172.22.0.3) forwarded the write to catalog1.
+catalog2-1 | 172.22.0.1 - - [17/Dec/2026 18:44:47] "PATCH /price/1 HTTP/1.1" 200 -
+catalog1-1 | 172.22.0.3 - - [17/Dec/2026 18:44:47] "PATCH /price/1 HTTP/1.1" 200 -
+frontend-1 | 18:44:47,311 /internal/cache/invalidate/1 operation='4ad1972b-5631-4e0d-8b39-ebaf5abbf383' pending=1
+frontend-1 | 18:44:47,337 /internal/cache/release/1 operation='4ad1972b-5631-4e0d-8b39-ebaf5abbf383' pending=0
+frontend-1 | 18:44:47,399 MISS 1
+frontend-1 | 18:44:47,439 HIT 1
+HTTP summary | GET /info/1 via Frontend: 200 MISS, then 200 HIT. Both returned quantity 14, price 60.0.
+Replica comparison | Both catalogs returned 60.0. Both order histories retained order 1 at 50.0.
+
+10. Concurrent operations
+------------------------------------------------------------------------
+Separate deployment: bazar-cc-r811x3h4. Each book started with 10 copies.
+Summary derived from recorded HTTP responses and full replica comparisons.
+Book  Concurrent writes     HTTP 200  HTTP 409  Stock C1/C2  Orders O1/O2 (cumulative)
+1     5 purchases           5         0         5/5          5/5
+2     15 purchases          10        5         0/0          15/15
+3     3 purchases           3         0         7/7          18/18
+4     6 stock increases     6         0         16/16        18/18
+Book 2 | POST /purchase/2 rejected five times after stock reached zero.
+HTTP 409  {"error":"Book is out of stock"}
+Book 3 | 40 concurrent reads: 31 successful, 9 temporarily blocked.
+HTTP 503  X-Cache: BLOCKED  {"error":"Book update in progress or read superseded"}
+Book 4 | PATCH /stock/4 with {"delta":1}, three requests per replica.
+Returned quantities in ascending order: 11, 12, 13, 14, 15, 16.
